@@ -66,6 +66,21 @@ const receipt = {
   text: "private input",
   executionId: "execution",
   chunks: ["private output"],
+  command: "!status",
+  inboundFiles: {
+    pending: [
+      {
+        name: "original.txt",
+        mimeType: "text/plain",
+        size: 1,
+        url: "https://cdn.discordapp.com/attachments/123/456/original.txt?ex=private",
+      },
+    ],
+    ids: ["existing-file"],
+  },
+  outboundFiles: [
+    { id: "sent-file", name: "sent.txt", caption: "private caption" },
+  ],
   sent: ["external-message"],
   state: "pending" as const,
 };
@@ -78,6 +93,9 @@ test("terminal receipts scrub payloads while preserving indexed reply routing an
   expect(await f.rows()).toEqual([
     expect.objectContaining({
       text: "",
+      command: null,
+      inboundFiles: null,
+      outboundFiles: null,
       chunks: null,
       sent: [],
       requestId: "original-request",

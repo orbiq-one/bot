@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Discord now connects to one Crumble bot. Send `!help` for chat controls, recent history and search, or attach files to chat. Gateways with aliases or no default bot start disabled after upgrading. Choose one bot and re-enable Discord in **Settings** > **Message gateways**.
+
 - Temporary Authentik outages no longer redirect signed-in users to the login page. Access stays blocked until verification succeeds.
 
 - Chat messages can include more than eight files. The 100 MB per-file limit still applies.

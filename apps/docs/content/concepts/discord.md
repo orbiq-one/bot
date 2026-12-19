@@ -1,15 +1,13 @@
 ---
 title: Discord
-description: Connect Discord to your existing bot chats, restrict access, and choose which bot answers.
+description: Pair Discord with one Crumble bot, control the chat, and exchange files.
 sidebar:
   order: 11
 ---
 
-The Discord message gateway sends your Discord messages to your existing
-bot chats and returns their answers to Discord.
-
-Files sent on Discord don't reach the bot's workspace. Send files through
-the web client instead.
+Pair your Discord application with one Crumble bot. You can continue its
+web chat, send files, and stop work from Discord. The gateway supports one
+Discord bot token per account.
 
 Discord is the only supported messaging platform. Crumble connects outward to
 Discord, so you don't need a public webhook endpoint.
@@ -20,7 +18,7 @@ Discord, so you don't need a public webhook endpoint.
 2. Open **Bot** and create or reset the bot token.
 3. Under **Privileged Gateway Intents**, turn on **Message Content Intent**.
 4. Configure a server installation with the `bot` OAuth2 scope.
-5. Grant **View Channels**, **Send Messages**, and **Read Message History** in the channels you plan to use.
+5. Grant **View Channels**, **Send Messages**, **Attach Files**, and **Read Message History** in the channels you plan to use.
 6. Install the application in your Discord server.
 
 For threads, also grant **Send Messages in Threads**. Channel permissions can
@@ -40,7 +38,7 @@ and [installation documentation](https://docs.discord.com/developers/quick-start
 2. Next to **Discord bot token**, select **Add**. Paste the token, or select a
    connected [password manager](/concepts/password-managers) and paste a
    reference to it.
-3. In **Bots**, choose a **Default bot**. Select **Alias** to add an alias.
+3. In **Bot**, choose the **Crumble bot** to connect.
 4. In **Access**, enter your numeric Discord user ID in **Owner Discord user
    ID**. Select **Channel** for each permitted channel ID, and turn on **Direct
    messages** if you want them.
@@ -76,49 +74,57 @@ Use a dedicated channel when other people share your Discord server.
 without mentioning the Discord application.** Bot and webhook messages are
 ignored to prevent message loops.
 
-## Choose a bot
+## One bot per connection
 
-Set a default bot for messages without an explicit recipient. Add stable
-aliases for bots you want to address, such as `researcher` or `writer`.
-Enter handles without `@`, using letters, numbers, underscores, or hyphens.
-Aliases and bot names ignore case and normalize equivalent Unicode forms.
-Aliases must be unique.
-You can leave the default unset if every message uses an alias or a reply.
-Messages without a recipient then receive a routing error.
+All allowed channels and direct messages share the same bot chat. A leading
+`@name` is ordinary text, not a way to switch bots. Replying to a Discord
+answer from before you changed the binding won't switch back to the old bot.
+Changing the binding pauses pending deliveries for the previous bot.
 
-| Discord message                            | Recipient                                              |
-| ------------------------------------------ | ------------------------------------------------------ |
-| `Summarize today's notes`                  | The configured default bot.                            |
-| `@researcher Summarize today's notes`      | The bot mapped to `researcher`, for this message only. |
-| A reply to a gateway answer                | The bot that produced that answer.                     |
-| `@writer Rewrite this` as a reply          | The bot mapped to `writer`, overriding reply routing.  |
-| A new message after `@writer Rewrite this` | The configured default bot again.                      |
+If you previously configured aliases or had no default bot, the gateway
+starts disabled after upgrading. Choose one bot, enable Discord, and save.
+Saving removes the old aliases. If you had a default bot and no aliases,
+that bot stays connected.
 
-Type the leading `@handle` as ordinary text. A native Discord mention of the
-application isn't a bot alias. Crumble removes a leading mention of its own
-Discord application for routing, while preserving it in the transcript.
-A bot name can also select a bot when it identifies only one bot. Names can contain spaces; the longest matching
-name wins. A matching alias takes precedence. Prefer aliases for stable
-routing when you rename bots.
-Unknown, ambiguous, or deleted recipients produce a routing error;
-they don't silently select the default bot.
+## Chat commands
+
+Send these as ordinary text messages without attachments. You can mention the
+Discord application first. Commands don't enter the bot transcript.
+
+| Message          | What happens                                                                                  |
+| ---------------- | --------------------------------------------------------------------------------------------- |
+| `!help`          | List commands.                                                                                |
+| `!status`        | Show the linked bot's current activity.                                                       |
+| `!stop`          | Stop current chat work, even if it started on the web. Stop requests expire after 30 seconds. |
+| `!history`       | In a direct message, show excerpts from up to five recent messages.                           |
+| `!search budget` | In a direct message, show up to five recent messages containing `budget`, ignoring case.      |
+
+Enable **Direct messages** for history and search. Both use the latest page
+of chat history (up to 200 messages), including web chat, not just Discord.
+
+## Files
+
+Attach up to ten files per message, each up to 100 MiB, subject to Discord's
+own limits. The bot needs a [workspace](/concepts/workspaces) to receive them.
+If a download link expires, send a new message with the files attached.
+Files the bot sends in response can appear as Discord attachments up to
+10 MiB each. Download larger files in the web chat. The Library and live
+screen remain in the web app.
 
 ## Transcript and delivery
 
-Your original message, including a routing prefix, enters the selected bot's
+Your original chat message enters the linked bot's
 [continuous chat](/concepts/chats), marked **Sent from Discord** under it. The answer appears in that transcript and
 returns to the originating Discord channel or direct message as a reply to
 your message. While the bot works, the channel shows Crumble as typing.
+You can send follow-ups without waiting for the answer.
 
 Only the answer associated with that Discord request returns to Discord.
 Messages sent in the web app, automations, and unrelated background activity
 aren't mirrored. A reply in a shared Discord channel is visible to everyone
 who can read that channel.
 
-The first version accepts text only. Messages with attachments receive an
-unsupported-attachment response instead of submitting their text alone.
-Voice, images, and file processing aren't supported, and desktop screenshots a
-bot shows stay in the web app. Incoming text is limited
+Incoming text is limited
 to 32,000 characters. Long answers are split into multiple Discord messages.
 Outgoing text doesn't trigger Discord mentions.
 
@@ -137,9 +143,7 @@ handles transient reconnects.
 
 Crumble persists incoming message receipts and outgoing delivery progress.
 Replayed events reuse their recorded request, and retries keep the original
-recipient and destination. Reply routing expires 30 days after a receipt
-finishes. Replying to an older answer then uses the default bot unless you
-supply a leading alias. Duplicate receipts are removed after 30 days during
+recipient and destination. Duplicate receipts are removed after 30 days during
 hourly cleanup. A replay after cleanup can submit again.
 
 When a receipt finishes, Crumble clears its stored gateway input and answer.

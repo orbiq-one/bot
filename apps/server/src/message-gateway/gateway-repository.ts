@@ -23,6 +23,9 @@ function receiptUpdate(
     ? {
         ...receipt,
         text: "",
+        command: null,
+        inboundFiles: null,
+        outboundFiles: null,
         chunks: null,
         sent: [],
         nextAttemptAt: null,

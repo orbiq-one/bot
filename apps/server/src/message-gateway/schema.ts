@@ -7,6 +7,9 @@ import {
   index,
 } from "drizzle-orm/sqlite-core";
 
+import type { GatewayAttachment } from "./adapter";
+import type { SentFile } from "../files/sent-files";
+
 export const gatewayReceipts = sqliteTable(
   "gateway_receipts",
   {
@@ -20,6 +23,14 @@ export const gatewayReceipts = sqliteTable(
     botId: text("bot_id"),
     requestId: text("request_id").notNull(),
     text: text("text").notNull(),
+    command: text("command"),
+    inboundFiles: text("inbound_files", { mode: "json" }).$type<{
+      pending: Array<GatewayAttachment>;
+      ids: Array<string>;
+    }>(),
+    outboundFiles: text("outbound_files", { mode: "json" }).$type<
+      Array<SentFile>
+    >(),
     executionId: text("execution_id"),
     chunks: text("chunks", { mode: "json" }).$type<Array<string> | null>(),
     sent: text("sent", { mode: "json" }).$type<Array<string>>().notNull(),

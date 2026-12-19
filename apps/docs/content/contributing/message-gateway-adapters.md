@@ -53,7 +53,7 @@ Call `host.onMessage` with a `GatewayMessage` for each supported platform event:
 | `routingText`     | Optional text used only to resolve a leading recipient.               |
 | `isDirectMessage` | Whether the destination is a direct message.                          |
 | `replyTo`         | Optional platform message ID to which this message replies.           |
-| `hasAttachments`  | Whether unsupported attachments accompany the message.                |
+| `hasAttachments`  | Whether attachments accompany the message.                            |
 
 Ignore the platform's bot and webhook messages before calling `onMessage`.
 Report attachments even when the event also contains text. Don't silently
@@ -61,7 +61,13 @@ drop attachments or resolve a bot inside the adapter. If the platform adds a
 native application mention, strip only that leading mention in `routingText`.
 Preserve `text`, including every mention and routing prefix.
 
-Routing uses a leading literal `@handle`, then a recorded gateway reply,
+Set `singleBot: true` for a dedicated identity like Discord. This requires
+`defaultBotId` and no aliases when enabled. The binding is checked again on
+delivery. Single-bot adapters support chat commands such as `!help`.
+For file transfers, provide `attachments` download and size settings,
+normalize incoming attachment metadata, and handle `file` in `send`.
+
+For other adapters, routing uses a leading literal `@handle`, then a recorded gateway reply,
 then the configured default bot. Explicit routing lasts for one message.
 Unknown recipients don't fall back. Reply associations and selected
 recipients must survive restarts. Reply routing expires 30 days after

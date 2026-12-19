@@ -72,6 +72,7 @@ async function fixture(
   const attempts: Parameters<GatewayConnection["send"]>[0][] = [];
   const tokens: string[] = [];
   const typing: string[] = [];
+  const aborted: string[] = [];
 
   const vault = fakePasswordManager({
     "op://vault/discord/token": "vault-token",
@@ -94,6 +95,7 @@ async function fixture(
   const adapter: ChatAdapter = {
     id: adapterId,
     label: "Test platform",
+    singleBot: adapterId === "discord",
     secretKey: "test-platform:token",
     maxMessageLength: 60,
     typingRenewalMs: 8000,
@@ -196,8 +198,56 @@ async function fixture(
           snapshot: unexpected,
           chat: unexpected,
           recordBotMessage: unexpected,
-          chatSnapshot: unexpected,
-          history: unexpected,
+          chatSnapshot: (agentId) =>
+            Effect.succeed({
+              agentId,
+              conversation: {
+                id: "chat",
+                agentId,
+                title: "Chat",
+                createdAt: "",
+                updatedAt: "",
+              },
+              conversationId: "chat",
+              messages: [],
+              live: undefined,
+              partial: "",
+              usage: undefined,
+              hasMore: false,
+              oldestEntryId: null,
+              status: "running",
+              working: "writing",
+              updatedAt: 0,
+              error: null,
+            }),
+          history: (id) =>
+            Effect.succeed({
+              messages: [
+                {
+                  id: "1",
+                  entryId: "1",
+                  role: "assistant",
+                  kind: "crumble.axon-reply",
+                  content: `Private answer from ${id}`,
+                  blocks: [{ type: "text", text: `Private answer from ${id}` }],
+                },
+                {
+                  id: "2",
+                  entryId: "2",
+                  role: "toolResult",
+                  content: "Private tool result",
+                },
+                {
+                  id: "3",
+                  entryId: "3",
+                  role: "user",
+                  kind: "crumble.message",
+                  content: "Something else",
+                },
+              ],
+              hasMore: false,
+              oldestEntryId: "1",
+            }),
           attachment: unexpected,
           watch: unexpected,
           notice: unexpected,
@@ -205,7 +255,10 @@ async function fixture(
           dispatch: unexpected,
           recover: unexpected(),
           compact: unexpected,
-          abortChat: unexpected,
+          abortChat: (id) =>
+            Effect.sync(() => {
+              aborted.push(id);
+            }),
           abort: unexpected,
           deleteAgent: unexpected,
         });
@@ -301,6 +354,7 @@ async function fixture(
 
   return {
     typing,
+    aborted,
     vault,
     tokenReference,
     folder,
@@ -1032,4 +1086,95 @@ test("channel cooldown blocks new messages on that channel while other channels 
   await reopened.tick();
   await reopened.tick();
   expect(reopened.attempts).toHaveLength(2);
+});
+
+test("single-bot gateways pause legacy aliases and never reroute mentions or pending work", async () => {
+  const f = await fixture(undefined, undefined, false, "discord");
+  await f.runtime.runPromise(
+    SettingsRepository.use((settings) =>
+      settings.set("message-gateway:discord", f.config),
+    ),
+  );
+  await f.tick();
+  expect(f.tokens).toHaveLength(0);
+  expect((await f.runtime.runPromise(f.gateway.list))[0]?.config).toEqual({
+    ...f.config,
+    enabled: false,
+  });
+  await expect(f.update()).rejects.toThrow("Bind");
+  const bound = { ...f.config, aliases: [] };
+  await expect(f.update({ ...bound, defaultBotId: null })).rejects.toThrow(
+    "Bind",
+  );
+  await f.update(bound);
+  await f.receive(f.message("one", { text: "@Grace hello" }));
+  await f.tick();
+  expect(f.submitted[0]).toMatchObject({ botId: ada, text: "@Grace hello" });
+  await f.receive(f.message("pending"));
+  await f.update({ ...bound, defaultBotId: grace });
+  await f.receive(f.message("two", { replyTo: "out-1" }));
+  await f.tick();
+  expect(f.submitted.map((item) => item.botId)).toEqual([ada, grace]);
+  expect(f.sent.map((item) => item.replyTo)).toEqual(["one", "two"]);
+});
+
+test("owner stop interrupts a busy chat once even when delivery retries", async () => {
+  const f = await fixture(undefined, undefined, true, "discord");
+  await f.update({ ...f.config, aliases: [] });
+  f.nextStatus = "running";
+  await f.receive(f.message("busy"));
+  await f.tick();
+  const stop = f.message("stop", { text: "<@42> !stop", routingText: "!stop" });
+  await f.receive({ ...stop, senderId: "outsider" });
+  await f.tick();
+  expect(f.aborted).toEqual([]);
+  f.failSend = true;
+  await f.receive(stop);
+  await f.tick();
+  expect(f.aborted).toEqual([ada]);
+  f.failSend = false;
+  await f.receive(stop);
+  await f.runtime.runPromise(TestClock.adjust("6 seconds"));
+  await f.tick();
+  expect(f.aborted).toEqual([ada]);
+  expect(f.sent[0]?.text).toBe("Stop requested for Ada.");
+  expect(f.submitted).toHaveLength(1);
+});
+
+test("chat search returns only matching conversation text in owner DMs", async () => {
+  const f = await fixture(undefined, undefined, false, "discord");
+  await f.update({ ...f.config, aliases: [], allowDirectMessages: true });
+  const query = f.message("guild", { text: "!search PRIVATE" });
+  await f.receive(query);
+  await f.tick();
+  expect(f.sent[0]?.text).toContain("direct message");
+  await f.receive({ ...query, id: "dm", isDirectMessage: true });
+  await f.tick();
+  await f.tick();
+  expect(
+    f.sent
+      .slice(1)
+      .map((item) => item.text)
+      .join(""),
+  ).toBe(`Ada: Private answer from ${ada}`);
+  expect(f.submitted).toHaveLength(0);
+});
+
+test("Discord accepts follow-ups and status requests while the same chat is busy", async () => {
+  const f = await fixture(undefined, undefined, false, "discord");
+  await f.update({ ...f.config, aliases: [] });
+  f.nextStatus = "running";
+  await f.receive(f.message("busy"));
+  await f.tick();
+  await f.receive(f.message("status", { text: "!status" }));
+  await f.tick();
+  expect(f.sent[0]?.text).toBe("Ada: writing");
+  await f.receive(
+    f.message("follow-up", { text: "Please include next week too" }),
+  );
+  await f.tick();
+  expect(f.submitted.map((item) => item.text)).toEqual([
+    "hello",
+    "Please include next week too",
+  ]);
 });

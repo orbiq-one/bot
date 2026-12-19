@@ -1,3 +1,4 @@
+import { chatCommand } from "./chat-commands";
 import { gatewayRequest } from "../shared/request-ids";
 import { Clock, Context, Effect, Layer, Result } from "effect";
 import { AgentRepository } from "../bot-store/agent-repository";
@@ -11,15 +12,21 @@ import { InvalidInput, NotFound, errorText } from "../shared/errors";
 import type { AppError } from "../shared/errors";
 import { required } from "../shared/required";
 import { pruneHourly, startTicking } from "../shared/ticker";
-import type { GatewayMessage } from "./adapter";
+import type { ChatAdapter, GatewayMessage } from "./adapter";
 import { decodeConfig, gatewayConnections } from "./gateway-connections";
 import { receiptDelivery } from "./gateway-delivery";
+import { attachmentRejection } from "./gateway-files";
 import type { ReceiptDelivery } from "./gateway-delivery";
 import {
   GATEWAY_RECEIPT_TTL_MS,
   GatewayRepository,
 } from "./gateway-repository";
-import { authorizedMessage, gatewayChunks, selectGatewayBot } from "./routing";
+import {
+  authorizedMessage,
+  gatewayChunks,
+  invalidBinding,
+  selectGatewayBot,
+} from "./routing";
 import { MAX_MESSAGE_CHARS } from "../shared/limits";
 
 export class MessageGateway extends Context.Service<
@@ -82,27 +89,32 @@ export class MessageGateway extends Context.Service<
       );
 
       const selectRecipient = Effect.fnUntraced(function* (
-        adapterId: string,
+        adapter: ChatAdapter,
         current: GatewayConfig,
         message: GatewayMessage,
       ) {
         let botId: string | null = null;
         let response: Array<string> | null = null;
 
-        if (message.hasAttachments) {
-          response = [
-            "Attachments are not supported by this gateway. Send a text-only message.",
-          ];
-        } else if (!(message.routingText ?? message.text).trim()) {
+        const rejection = attachmentRejection(adapter, message);
+        if (rejection) {
+          response = [rejection];
+        } else if (
+          !message.attachments?.length &&
+          !(message.routingText ?? message.text).trim()
+        ) {
           response = ["Send a text message for a bot to answer."];
         } else if (message.text.length > MAX_MESSAGE_CHARS) {
           response = [
             `This message is too long. Send at most ${MAX_MESSAGE_CHARS} characters.`,
           ];
         } else {
+          if (adapter.singleBot) {
+            return { botId: current.defaultBotId, response: null };
+          }
           const replyBot = message.replyTo
             ? yield* receipts.replyBot(
-                adapterId,
+                adapter.id,
                 message.channelId,
                 message.replyTo,
               )
@@ -145,12 +157,12 @@ export class MessageGateway extends Context.Service<
         }
         const current = yield* connections.config(adapterId);
 
-        if (!authorizedMessage(current, message)) {
+        if (!authorizedMessage(current, message, adapter)) {
           return;
         }
 
         const { botId, response } = yield* selectRecipient(
-          adapterId,
+          adapter,
           current,
           message,
         );
@@ -165,6 +177,11 @@ export class MessageGateway extends Context.Service<
           botId,
           requestId: gatewayRequest(adapterId, crypto.randomUUID()),
           text: message.text,
+          command: adapter.singleBot && botId ? chatCommand(message) : null,
+          inboundFiles:
+            botId && !response && message.attachments?.length
+              ? { pending: message.attachments, ids: [] }
+              : null,
           executionId: null,
           chunks:
             response?.flatMap((text) =>
@@ -213,12 +230,19 @@ export class MessageGateway extends Context.Service<
         id: string,
         input: GatewayConfig,
       ) {
-        if (!connections.installed(id)) {
+        const adapter = adapters.find((entry) => entry.id === id);
+        if (!adapter) {
           return yield* new NotFound({
             message: "Message gateway not installed",
           });
         }
         const current = yield* decodeConfig(input);
+
+        if (invalidBinding(adapter, current)) {
+          return yield* new InvalidInput({
+            message: `Bind ${adapter.label} to one bot and remove all aliases before enabling it.`,
+          });
+        }
 
         for (const botId of current.enabled
           ? [

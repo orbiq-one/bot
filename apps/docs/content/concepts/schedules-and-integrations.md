@@ -79,8 +79,8 @@ The receiving bot works in its chat using its available tools.
 
 ## Discord Messages
 
-Connect Discord to your existing bot chats with a default bot, per-message
-aliases, and explicit sender and channel restrictions. See
+Connect Discord to one bot chat, control work, and exchange files with
+explicit owner and channel restrictions. See
 [Discord](/concepts/discord) for setup, routing, and delivery limits.
 
 ## MCP Integrations

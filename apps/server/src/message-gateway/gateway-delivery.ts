@@ -1,3 +1,4 @@
+import { runChatCommand } from "./chat-commands";
 import { Cause, Clock, Effect, Fiber, Result, Semaphore } from "effect";
 import { AgentRepository } from "../bot-store/agent-repository";
 import { Bots } from "../bots/bots";
@@ -6,6 +7,8 @@ import { BotRuntime } from "../bots/runtime";
 import type { Agent } from "../contract/agents";
 import { activeExecution } from "../shared/domain";
 import { backoff } from "../shared/reconnecting";
+import { filesSentFor } from "../files/sent-files";
+import { gatewayFiles } from "./gateway-files";
 import { GatewayTransportError } from "./adapter";
 import type { ChatAdapter, GatewayConnection, GatewayMessage } from "./adapter";
 import { transport } from "./gateway-connections";
@@ -17,6 +20,13 @@ import { authorizedMessage, gatewayChunks } from "./routing";
 const MAX_RECEIPT_ATTEMPTS = 10;
 
 const retryDelay = (attempt: number) => backoff(5000, attempt);
+
+const dispatchOrder = (receipt: GatewayReceipt) => {
+  if (receipt.command) {
+    return 0;
+  }
+  return receipt.executionId && !receipt.chunks ? 2 : 1;
+};
 
 const receiptKey = (receipt: GatewayReceipt) =>
   `${receipt.adapterId}:${receipt.messageId}`;
@@ -47,6 +57,7 @@ export const receiptDelivery = Effect.fnUntraced(function* (
   const runtime = yield* BotRuntime;
   const executions = yield* ExecutionRepository;
   const receipts = yield* GatewayRepository;
+  const files = yield* gatewayFiles();
   const scope = yield* Effect.scope;
   const processing = Semaphore.makeUnsafe(1);
 
@@ -66,6 +77,7 @@ export const receiptDelivery = Effect.fnUntraced(function* (
   const receiptExecution = Effect.fnUntraced(function* (
     receipt: GatewayReceipt,
     botId: string,
+    adapter: ChatAdapter,
     generation: number,
   ) {
     let execution = receipt.executionId
@@ -77,42 +89,78 @@ export const receiptDelivery = Effect.fnUntraced(function* (
     }
 
     if (execution) {
-      return execution;
+      return { kind: "execution" as const, execution };
     }
 
+    const imported = yield* files.importFiles(receipt, botId, adapter);
+    if (imported.kind === "rejected") {
+      receipt.inboundFiles = null;
+      return { kind: "rejected" as const, rejection: imported.rejection };
+    }
     if (!connections.live(receipt.adapterId, generation)) {
       return null;
     }
-    execution = yield* bots.sendChat(botId, receipt.text, receipt.requestId);
+    const submitted = yield* (
+      imported.ids.length
+        ? bots.sendChat(
+            botId,
+            receipt.text,
+            receipt.requestId,
+            undefined,
+            imported.ids,
+          )
+        : bots.sendChat(botId, receipt.text, receipt.requestId)
+    ).pipe(Effect.result);
+    if (Result.isFailure(submitted)) {
+      if (imported.ids.length && submitted.failure._tag === "InvalidInput") {
+        receipt.inboundFiles = null;
+        return {
+          kind: "rejected" as const,
+          rejection: submitted.failure.message,
+        };
+      }
+      return yield* submitted.failure;
+    }
+    execution = submitted.success;
     receipt.executionId = execution.id;
+    receipt.inboundFiles = null;
     yield* receipts.save(receipt);
 
-    return execution;
+    return { kind: "execution" as const, execution };
   });
 
   const botResponse = Effect.fnUntraced(function* (
     receipt: GatewayReceipt,
     agent: Agent,
+    adapter: ChatAdapter,
     generation: number,
   ) {
     if (!receipt.botId) {
       return null;
     }
 
-    const execution = yield* receiptExecution(
+    const submission = yield* receiptExecution(
       receipt,
       receipt.botId,
+      adapter,
       generation,
     );
 
-    if (!execution) {
+    if (!submission) {
       return null;
     }
+    if (submission.kind === "rejected") {
+      return [submission.rejection];
+    }
+    const execution = submission.execution;
 
     if (activeExecution(execution)) {
       return null;
     }
 
+    if (execution.status === "cancelled") {
+      return ["Chat work stopped."];
+    }
     if (execution.status !== "done") {
       return [
         "The bot could not complete this message. Send a new message to try again.",
@@ -129,9 +177,14 @@ export const receiptDelivery = Effect.fnUntraced(function* (
       runtime.response(agent, execution.conversationId, submissionId),
     );
 
-    return [
-      response.join("\n\n") || "The bot completed without a text response.",
-    ];
+    if (adapter.attachments) {
+      receipt.outboundFiles = yield* transport(async () =>
+        filesSentFor(await runtime.chat(agent), receipt.requestId),
+      );
+    }
+    return response.length || !receipt.outboundFiles?.length
+      ? [response.join("\n\n") || "The bot completed without a text response."]
+      : [];
   });
 
   const prepareReceipt = Effect.fnUntraced(function* (
@@ -144,9 +197,29 @@ export const receiptDelivery = Effect.fnUntraced(function* (
     }
     const agent = yield* agents.get(receipt.botId);
 
+    if (agent && receipt.command) {
+      if (receipt.command === "!stop") {
+        receipt.chunks = gatewayChunks(
+          "Stop unconfirmed. Check !status.",
+          adapter.maxMessageLength,
+        );
+        yield* receipts.save(receipt);
+      }
+      const answer = yield* runChatCommand(
+        bots,
+        agent,
+        receipt.command,
+        receipt.isDirectMessage,
+        receipt.createdAt,
+      );
+      receipt.chunks = gatewayChunks(answer, adapter.maxMessageLength);
+      yield* receipts.save(receipt);
+      return true;
+    }
+
     const chunks = !agent
       ? ["The selected bot is unavailable. Choose another bot."]
-      : yield* botResponse(receipt, agent, generation);
+      : yield* botResponse(receipt, agent, adapter, generation);
 
     if (chunks === null) {
       return false;
@@ -167,8 +240,10 @@ export const receiptDelivery = Effect.fnUntraced(function* (
   ) {
     const index = receipt.sent.length;
     const text = receipt.chunks?.[index];
+    const outgoing =
+      receipt.outboundFiles?.[index - (receipt.chunks?.length ?? 0)];
 
-    if (text === undefined) {
+    if (text === undefined && !outgoing) {
       return true;
     }
 
@@ -186,11 +261,26 @@ export const receiptDelivery = Effect.fnUntraced(function* (
       return false;
     }
 
+    const upload =
+      outgoing && receipt.botId && adapter.attachments
+        ? yield* files.outgoingFile(
+            receipt.botId,
+            outgoing,
+            adapter.attachments.maxUploadBytes,
+          )
+        : undefined;
+    if (!connections.holds(adapter.id, connection, generation)) {
+      return false;
+    }
     const sent = yield* transport(() =>
       connection.send({
         channelId: receipt.channelId,
         replyTo: receipt.messageId,
-        text,
+        text:
+          text ??
+          upload?.text ??
+          "The file is available in the bot’s Crumble chat.",
+        ...(upload?.file && { file: upload.file }),
         nonce: `${receiptKey(receipt)}:${index}`,
       }),
     );
@@ -240,7 +330,14 @@ export const receiptDelivery = Effect.fnUntraced(function* (
     }
     const current = yield* connections.config(adapter.id);
 
-    if (!authorizedMessage(current, receiptMessage(receipt))) {
+    if (
+      !authorizedMessage(
+        current,
+        receiptMessage(receipt),
+        adapter,
+        receipt.botId,
+      )
+    ) {
       return;
     }
 
@@ -258,7 +355,10 @@ export const receiptDelivery = Effect.fnUntraced(function* (
       return;
     }
 
-    if (receipt.sent.length < (receipt.chunks?.length ?? 0)) {
+    if (
+      receipt.sent.length <
+      (receipt.chunks?.length ?? 0) + (receipt.outboundFiles?.length ?? 0)
+    ) {
       return;
     }
 
@@ -314,7 +414,14 @@ export const receiptDelivery = Effect.fnUntraced(function* (
     }
     const current = yield* connections.config(adapter.id);
 
-    if (!authorizedMessage(current, receiptMessage(receipt))) {
+    if (
+      !authorizedMessage(
+        current,
+        receiptMessage(receipt),
+        adapter,
+        receipt.botId,
+      )
+    ) {
       return false;
     }
 
@@ -432,7 +539,9 @@ export const receiptDelivery = Effect.fnUntraced(function* (
       }
       const now = yield* Clock.currentTimeMillis;
 
-      for (const receipt of yield* receipts.pending) {
+      const pending = yield* receipts.pending;
+      pending.sort((a, b) => dispatchOrder(a) - dispatchOrder(b));
+      for (const receipt of pending) {
         const key = receiptKey(receipt);
 
         if (workers.has(key)) {

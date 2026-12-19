@@ -130,7 +130,7 @@ export function sendFileExtension(
               output: [
                 {
                   type: "text" as const,
-                  text: "File sent to the owner's Crumble web chat. It is not attached on Discord.",
+                  text: "File sent to the owner's Crumble chat. Eligible files are also attached to the Discord reply when this turn was started from Discord.",
                 },
               ],
               details: args.caption

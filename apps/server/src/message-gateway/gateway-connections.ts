@@ -22,6 +22,7 @@ import {
 } from "../shared/reconnecting";
 import type { Reconnecting } from "../shared/reconnecting";
 import { SettingsRepository } from "../shared/settings-repository";
+import { invalidBinding } from "./routing";
 import { GatewayTransportError } from "./adapter";
 import type { ChatAdapter, GatewayConnection, GatewayMessage } from "./adapter";
 
@@ -107,7 +108,7 @@ export const gatewayConnections = Effect.fnUntraced(function* (
   const config = Effect.fnUntraced(function* (id: string) {
     const stored = yield* settings.get(configKey(id));
 
-    return yield* decodeConfig(stored ?? defaultGatewayConfig()).pipe(
+    const decoded = yield* decodeConfig(stored ?? defaultGatewayConfig()).pipe(
       Effect.catch((error) =>
         Effect.sync(() => {
           const state = states.get(id);
@@ -120,6 +121,12 @@ export const gatewayConnections = Effect.fnUntraced(function* (
         }),
       ),
     );
+    return invalidBinding(
+      adapters.find((entry) => entry.id === id),
+      decoded,
+    )
+      ? { ...decoded, enabled: false }
+      : decoded;
   });
 
   const stop = Effect.fnUntraced(function* (state: ConnectionState) {
@@ -428,7 +435,6 @@ export const gatewayConnections = Effect.fnUntraced(function* (
     holds,
     reconfigure,
     readToken,
-    installed: (id: string) => states.has(id),
     isClosed: () => closed,
     status: (id: string) => {
       const state = states.get(id);

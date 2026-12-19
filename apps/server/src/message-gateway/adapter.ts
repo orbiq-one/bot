@@ -1,5 +1,14 @@
 import type { ConnectionStatus } from "../shared/domain";
 
+export type GatewayAttachment = {
+  name: string;
+  mimeType: string;
+  size: number;
+  url: string;
+};
+
+export type GatewayUpload = { name: string; bytes: Uint8Array };
+
 export type GatewayMessage = {
   id: string;
   channelId: string;
@@ -9,6 +18,7 @@ export type GatewayMessage = {
   isDirectMessage: boolean;
   replyTo?: string;
   hasAttachments?: boolean;
+  attachments?: Array<GatewayAttachment>;
 };
 
 export type GatewayConnection = {
@@ -17,6 +27,7 @@ export type GatewayConnection = {
     replyTo?: string;
     text: string;
     nonce: string;
+    file?: GatewayUpload;
   }): Promise<string>;
   typing?: (channelId: string) => Promise<void>;
   close(): Promise<void>;
@@ -26,8 +37,16 @@ export type ChatAdapter = {
   id: string;
   label: string;
   secretKey: string;
+  singleBot?: boolean;
   maxMessageLength: number;
   typingRenewalMs: number;
+  attachments?: {
+    maxUploadBytes: number;
+    download(
+      attachment: GatewayAttachment,
+      signal: AbortSignal,
+    ): Promise<ReadableStream<Uint8Array>>;
+  };
   connect(host: {
     token: string;
     onMessage(message: GatewayMessage): Promise<void>;

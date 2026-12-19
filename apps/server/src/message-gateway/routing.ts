@@ -1,14 +1,25 @@
-import type { GatewayMessage } from "./adapter";
+import type { ChatAdapter, GatewayMessage } from "./adapter";
 import { normalizeGatewayHandle } from "../contract/message-gateway";
 import type { GatewayConfig } from "../contract/message-gateway";
 
 export type GatewayBot = { id: string; name: string };
 
+export const invalidBinding = (
+  adapter: ChatAdapter | undefined,
+  config: GatewayConfig,
+) =>
+  adapter?.singleBot &&
+  config.enabled &&
+  (config.defaultBotId === null || config.aliases.length > 0);
+
 export const authorizedMessage = (
   config: GatewayConfig,
   message: GatewayMessage,
+  adapter: ChatAdapter,
+  botId?: string | null,
 ) =>
   config.enabled &&
+  (!adapter.singleBot || !botId || botId === config.defaultBotId) &&
   config.ownerId !== null &&
   config.ownerId === message.senderId &&
   (message.isDirectMessage

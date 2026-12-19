@@ -271,7 +271,10 @@ describe("Store", () => {
     const db = new Database(join(dir, "store.sqlite"));
     restoreLegacyProfile(dir, db, agent);
 
-    db.run(`DROP TABLE rejected_relay_events;
+    db.run(`ALTER TABLE gateway_receipts DROP COLUMN command;
+      ALTER TABLE gateway_receipts DROP COLUMN inbound_files;
+      ALTER TABLE gateway_receipts DROP COLUMN outbound_files;
+      DROP TABLE rejected_relay_events;
       ALTER TABLE event_sources DROP COLUMN signature_scheme;
       ALTER TABLE event_sources DROP COLUMN rejected_count;
       DROP TABLE library_files;

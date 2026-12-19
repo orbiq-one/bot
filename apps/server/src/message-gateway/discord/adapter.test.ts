@@ -15,6 +15,7 @@ import {
   type DiscordMessage,
 } from "./adapter";
 import { discordPlugin } from "./plugin";
+import { downloadDiscordAttachment } from "./attachments";
 import { pluginSettingKey } from "../../shared/vendors";
 
 const message = (overrides: Partial<DiscordMessage> = {}): DiscordMessage => ({
@@ -118,6 +119,62 @@ describe("Discord messages", () => {
     });
   });
 
+  test("normalizes Discord attachment metadata without fetching the URL", async () => {
+    const url =
+      "https://cdn.discordapp.com/attachments/123/456/report.txt?ex=abc";
+    const files = new Map([
+      ["456", { name: "report.txt", contentType: "TEXT/PLAIN", size: 5, url }],
+    ]);
+    expect(
+      await received(message({ content: "", attachments: files })),
+    ).toMatchObject({
+      attachments: [
+        { name: "report.txt", mimeType: "text/plain", size: 5, url },
+      ],
+    });
+    files.set("456", {
+      ...files.get("456")!,
+      url: "https://example.com/attachments/123/456/report.txt",
+    });
+    expect(await received(message({ attachments: files }))).not.toHaveProperty(
+      "attachments",
+    );
+  });
+
+  test("downloads from the Discord CDN only and refuses redirects", async () => {
+    const file = {
+      name: "report.txt",
+      mimeType: "text/plain",
+      size: 5,
+      url: "https://cdn.discordapp.com/attachments/123/456/report.txt",
+    };
+    const signal = new AbortController().signal;
+    const request = mock(
+      async (_url: string, _init?: RequestInit) =>
+        new Response(null, {
+          status: 302,
+          headers: { Location: "https://example.com/report.txt" },
+        }),
+    );
+    await expect(
+      downloadDiscordAttachment(
+        {
+          ...file,
+          url: "https://cdn.discordapp.com.example.com/attachments/123/456/report.txt",
+        },
+        signal,
+        request,
+      ),
+    ).rejects.toMatchObject({ details: { permanent: true } });
+    expect(request).not.toHaveBeenCalled();
+    await expect(
+      downloadDiscordAttachment(file, signal, request),
+    ).rejects.toMatchObject({ details: { permanent: true } });
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls[0]?.[1]).toMatchObject({ redirect: "manual" });
+    expect(request.mock.calls[0]?.[1]).not.toHaveProperty("headers");
+  });
+
   test("ignores bot and webhook messages", async () => {
     expect(
       await received(message({ author: { id: "bot", bot: true } })),
@@ -186,6 +243,64 @@ describe("Discord connection", () => {
     await connection.send({ ...input, nonce: "next-chunk" });
     expect(client.post.mock.calls[2]?.[1]?.body).not.toEqual(first);
     await connection.close();
+  });
+
+  test("sends an attachment-only multipart reply with its deterministic nonce", async () => {
+    const { adapter, host, client, clientFactory } = fixture();
+    const connection = await adapter.connect(host);
+    let body: BodyInit | undefined;
+    const rest = new REST({
+      ...clientFactory.mock.calls[0]?.[0].rest,
+      makeRequest: async (_url, options) => {
+        body = options.body as BodyInit;
+        return {
+          body: null,
+          bodyUsed: false,
+          status: 200,
+          statusText: "OK",
+          ok: true,
+          headers: new Headers({ "Content-Type": "application/json" }),
+          arrayBuffer: async () => new ArrayBuffer(0),
+          text: async () => '{"id":"file-id"}',
+          json: async () => ({ id: "file-id" }),
+        };
+      },
+    }).setToken(host.token);
+    client.rest = rest;
+    try {
+      expect(
+        await connection.send({
+          channelId: "123456789012345678",
+          replyTo: "223456789012345678",
+          text: "",
+          nonce: "receipt:1",
+          file: {
+            name: "report.txt",
+            bytes: new TextEncoder().encode("quarterly report"),
+          },
+        }),
+      ).toBe("file-id");
+      expect(body).toBeInstanceOf(FormData);
+      if (!(body instanceof FormData))
+        throw new Error("Expected multipart body");
+      const file = body.get("files[0]");
+      expect(file).toBeInstanceOf(File);
+      if (!(file instanceof File)) throw new Error("Missing multipart file");
+      expect(file.name).toBe("report.txt");
+      expect(await file.text()).toBe("quarterly report");
+      expect(JSON.parse(String(body.get("payload_json")))).toMatchObject({
+        content: "",
+        attachments: [{ id: "0", filename: "report.txt" }],
+        message_reference: { message_id: "223456789012345678" },
+        allowed_mentions: { parse: [], replied_user: false },
+        nonce: expect.stringMatching(/^[0-9a-f]{24}$/),
+        enforce_nonce: true,
+      });
+    } finally {
+      await connection.close();
+      rest.clearHashSweeper();
+      rest.clearHandlerSweeper();
+    }
   });
 
   test("supports sends without a reply and rejects unavailable destinations", async () => {

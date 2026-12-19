@@ -14,6 +14,11 @@ import type {
   RESTPostAPIChannelMessageJSONBody,
 } from "discord.js";
 import { z } from "zod";
+import {
+  DISCORD_UPLOAD_BYTES,
+  discordAttachment,
+  downloadDiscordAttachment,
+} from "./attachments";
 import { GatewayTransportError } from "../adapter";
 import type {
   ChatAdapter,
@@ -101,7 +106,7 @@ export type DiscordMessage = {
   author: { id: string; bot: boolean };
   webhookId: string | null;
   content: string;
-  attachments: { size: number };
+  attachments: { size: number; values?(): IterableIterator<unknown> };
   reference: { messageId?: string | null } | null;
   inGuild(): boolean;
 };
@@ -141,6 +146,15 @@ export function normalizeDiscordMessage(
     isDirectMessage: !message.inGuild(),
     hasAttachments: message.attachments.size > 0,
   };
+
+  if (message.attachments.size && message.attachments.values) {
+    const parsed = z
+      .array(discordAttachment)
+      .safeParse([...message.attachments.values()]);
+    if (parsed.success && parsed.data.length === message.attachments.size) {
+      normalized.attachments = parsed.data;
+    }
+  }
 
   if (message.reference?.messageId) {
     normalized.replyTo = message.reference.messageId;
@@ -194,6 +208,10 @@ function outgoingMessageBody(
     nonce: createHash("sha256").update(input.nonce).digest("hex").slice(0, 24),
     enforce_nonce: true,
   };
+
+  if (input.file) {
+    body.attachments = [{ id: "0", filename: input.file.name }];
+  }
 
   if (input.replyTo) {
     body.message_reference = {
@@ -285,7 +303,13 @@ async function sendMessage(
   try {
     const response = await client.rest.post(
       Routes.channelMessages(input.channelId),
-      { body: outgoingMessageBody(input), signal },
+      {
+        body: outgoingMessageBody(input),
+        signal,
+        ...(input.file && {
+          files: [{ name: input.file.name, data: input.file.bytes }],
+        }),
+      },
     );
 
     const parsed = sentMessageSchema.safeParse(response);
@@ -376,9 +400,14 @@ export function discordAdapter(
   return {
     id: DISCORD_PLUGIN_ID,
     label: "Discord",
+    singleBot: true,
     secretKey: DISCORD_SECRET_KEY,
     maxMessageLength: 2000,
     typingRenewalMs: 8000,
+    attachments: {
+      maxUploadBytes: DISCORD_UPLOAD_BYTES,
+      download: downloadDiscordAttachment,
+    },
     async connect(host) {
       const client = clientFactory(options);
       const state: ConnectionState = { closed: false };

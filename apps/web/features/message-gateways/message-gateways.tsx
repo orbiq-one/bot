@@ -53,17 +53,20 @@ type Draft = Omit<
   aliases: Array<GatewayConfig["aliases"][number] & { id: string }>;
 };
 
-const draftOf = (config: GatewayConfig): Draft => ({
+const hasLegacyDiscordAliases = (gateway: MessageGateway) =>
+  gateway.id === "discord" && gateway.config.aliases.length > 0;
+
+const draftOf = (config: GatewayConfig, discord: boolean): Draft => ({
   ...config,
+  enabled: config.enabled && (!discord || !config.aliases.length),
   ownerId: config.ownerId ?? "",
   allowedChannelIds: config.allowedChannelIds.map((value) => ({
     id: randomId(),
     value,
   })),
-  aliases: config.aliases.map((alias) => ({
-    ...alias,
-    id: randomId(),
-  })),
+  aliases: discord
+    ? []
+    : config.aliases.map((alias) => ({ ...alias, id: randomId() })),
 });
 
 const configOf = (draft: Draft): GatewayConfig => ({
@@ -94,7 +97,7 @@ function GatewayLogo({ gateway }: { gateway: MessageGateway }) {
 }
 
 function GatewayStatus({ gateway }: { gateway: MessageGateway }) {
-  if (!gateway.config.enabled) {
+  if (!gateway.config.enabled || hasLegacyDiscordAliases(gateway)) {
     return <Badge variant="outline">Disabled</Badge>;
   }
 
@@ -139,6 +142,7 @@ function gatewayErrors(
   config: GatewayConfig,
   bots: Array<Bot>,
   parsed: ReturnType<typeof gatewayConfigInput.safeParse>,
+  discord: boolean,
 ) {
   const errors: Record<string, string> = {};
 
@@ -152,7 +156,9 @@ function gatewayErrors(
 
   const botExists = (id: string | null) => bots.some((bot) => bot.id === id);
 
-  if (
+  if (config.enabled && discord && !config.defaultBotId) {
+    errors["defaultBotId"] = "Choose a bot before enabling Discord.";
+  } else if (
     config.enabled &&
     config.defaultBotId &&
     !botExists(config.defaultBotId)
@@ -316,46 +322,81 @@ function AliasRows({
   );
 }
 
-function BotsSection({ prefix, draft, bots, errors, patch }: FieldsProps) {
+function BotsSection({
+  prefix,
+  draft,
+  bots,
+  errors,
+  patch,
+  discord,
+  legacyAliases,
+}: FieldsProps & { discord: boolean; legacyAliases: boolean }) {
+  const botLabel = discord ? "Crumble bot" : "Default bot";
+
   return (
     <Section
-      title="Bots"
-      description="Start a message with @alias to pick a bot."
+      title={discord ? "Bot" : "Bots"}
+      description={
+        discord ? (
+          <>
+            Discord connects to one Crumble bot. Send <code>!help</code> in
+            Discord to see available chat commands.
+          </>
+        ) : (
+          "Start a message with @alias to pick a bot."
+        )
+      }
       action={
-        <AddRowButton
-          label="Alias"
-          disabled={!bots.length}
-          onClick={() =>
-            patch({
-              aliases: [
-                ...draft.aliases,
-                { id: randomId(), handle: "", botId: "" },
-              ],
-            })
-          }
-        />
+        discord ? undefined : (
+          <AddRowButton
+            label="Alias"
+            disabled={!bots.length}
+            onClick={() =>
+              patch({
+                aliases: [
+                  ...draft.aliases,
+                  { id: randomId(), handle: "", botId: "" },
+                ],
+              })
+            }
+          />
+        )
       }
     >
+      {legacyAliases && (
+        <div className="p-3">
+          <Alert>
+            <AlertTitle>Legacy routing aliases</AlertTitle>
+            <AlertDescription>
+              Discord is disabled because this configuration uses routing
+              aliases. Saving removes those aliases. To reconnect, choose one
+              bot, enable Discord, and save.
+            </AlertDescription>
+          </Alert>
+        </div>
+      )}
       <SettingRow
         tile={
           <RowTile>
             <IconRobot />
           </RowTile>
         }
-        title={<label htmlFor={`${prefix}-bot`}>Default bot</label>}
+        title={<label htmlFor={`${prefix}-bot`}>{botLabel}</label>}
         description={fieldError(errors["defaultBotId"])}
       >
         <BotSelect
           id={`${prefix}-bot`}
-          label="Default bot"
+          label={botLabel}
           bots={bots}
           value={draft.defaultBotId}
-          optional
+          optional={!discord || !draft.enabled}
           invalid={Boolean(errors["defaultBotId"])}
           onChange={(defaultBotId) => patch({ defaultBotId })}
         />
       </SettingRow>
-      <AliasRows draft={draft} bots={bots} errors={errors} patch={patch} />
+      {!discord && (
+        <AliasRows draft={draft} bots={bots} errors={errors} patch={patch} />
+      )}
     </Section>
   );
 }
@@ -523,14 +564,16 @@ function GatewayEditor({
   gateway: MessageGateway;
   bots: Array<Bot>;
 }) {
+  const discord = gateway.id === "discord";
+  const legacyAliases = hasLegacyDiscordAliases(gateway);
   const { draft, errors, patch, save, dirty, submit, reset } = useConfigDraft({
     saved: gateway.config,
-    toDraft: draftOf,
+    toDraft: (config) => draftOf(config, discord),
     toConfig: configOf,
     validate: (config) => {
       const parsed = gatewayConfigInput.safeParse(config);
 
-      return { parsed, errors: gatewayErrors(config, bots, parsed) };
+      return { parsed, errors: gatewayErrors(config, bots, parsed, discord) };
     },
     save: (next) =>
       call("updateMessageGateway", messageGatewayPath(gateway.id), "PUT", next),
@@ -563,9 +606,13 @@ function GatewayEditor({
           submit();
         }}
       >
-        <BotsSection {...fields} />
+        <BotsSection
+          {...fields}
+          discord={discord}
+          legacyAliases={legacyAliases}
+        />
         <AccessSection {...fields} label={gateway.label} />
-        <SaveBar dirty={dirty} save={save} onReset={reset} />
+        <SaveBar dirty={dirty || legacyAliases} save={save} onReset={reset} />
       </form>
     </>
   );
